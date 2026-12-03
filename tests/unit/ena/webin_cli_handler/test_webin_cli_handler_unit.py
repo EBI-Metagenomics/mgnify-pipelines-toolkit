@@ -5,6 +5,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from mgnify_pipelines_toolkit.ena.webin_cli_handler import (
+    MSG_ALREADY_EXISTS,
+    MSG_SUBMIT_SUCCESS,
+    MSG_VALIDATE_SUCCESS,
     ManifestValidationError,
     REPORT_FILE,
     check_manifest,
@@ -455,7 +458,7 @@ class TestRunWebinCli:
 
     @pytest.mark.parametrize(
         "mode, message",
-        [("submit", "Successfully submitted object for the first time"), ("validate", "Submission validation succeeded")],
+        [("submit", f"✅ {MSG_SUBMIT_SUCCESS}"), ("validate", f"✅ {MSG_VALIDATE_SUCCESS}")],
     )
     def test_success_first_attempt(self, tmp_path, caplog, mode, message):
         with caplog.at_level("INFO"):
@@ -515,12 +518,17 @@ class TestRunWebinCli:
             with pytest.raises(WebinCredentialsError):
                 run_webin_cli("x.manifest", "genome", "Webin-99999", "submit", True, str(tmp_path), jar="/fake/webin-cli.jar")
 
-    def test_already_exists_is_not_retried(self, tmp_path, caplog):
+    @pytest.mark.parametrize(
+        "report, accessions",
+        [(GENOME_RESUBMIT_TEST_REPORT, "ERZ30663524"), (READS_RESUBMIT_TEST_REPORT, "ERX111111, ERR654321")],
+        ids=["genome", "reads"],
+    )
+    def test_already_exists_is_not_retried(self, tmp_path, caplog, report, accessions):
         with caplog.at_level("INFO"):
-            mock_run, mock_sleep = self._run(tmp_path, [_completed(1, GENOME_RESUBMIT_TEST_REPORT)])
+            mock_run, mock_sleep = self._run(tmp_path, [_completed(1, report)])
         assert mock_run.call_count == 1
         mock_sleep.assert_not_called()
-        assert "Submitted object already exists" in caplog.text
+        assert f"✅ {MSG_ALREADY_EXISTS} {accessions}" in caplog.text
 
 
 # ---------------------------------------------------------------------------

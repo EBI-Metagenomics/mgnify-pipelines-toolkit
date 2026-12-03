@@ -73,6 +73,10 @@ class WebinReportValidationError(Exception):
 
 ENA_WEBIN = "ENA_WEBIN"
 ENA_WEBIN_PASSWORD = "ENA_WEBIN_PASSWORD"
+SUBMIT_MODE = "submit"
+VALIDATE_MODE = "validate"
+WEBIN_CLI_LATEST_RELEASE_URL = "https://api.github.com/repos/enasequence/webin-cli/releases/latest"
+WEBIN_CLI_JAR_URL = "https://github.com/enasequence/webin-cli/releases/download/{version}/webin-cli-{version}.jar"
 REPORT_FILE = "webin-cli.report"
 RETRIES = 3
 RETRY_DELAY = 5
@@ -166,7 +170,7 @@ def parse_arguments() -> argparse.Namespace:
         help="Submission type: genome, transcriptome, sequence, polysample, reads, taxrefset",
         choices=["genome", "transcriptome", "sequence", "polysample", "reads", "taxrefset"],
     )
-    parser.add_argument("--mode", required=True, type=str, help="submit or validate", choices=["submit", "validate"])
+    parser.add_argument("--mode", required=True, type=str, help=f"{SUBMIT_MODE} or {VALIDATE_MODE}", choices=[SUBMIT_MODE, VALIDATE_MODE])
     parser.add_argument("--test", required=False, action="store_true", help="Specify to use test server instead of live")
     parser.add_argument(
         "--input-dir",
@@ -215,10 +219,10 @@ def parse_arguments() -> argparse.Namespace:
     )
     args = parser.parse_args()
 
-    if args.resume and args.mode != "submit":
+    if args.resume and args.mode != SUBMIT_MODE:
         parser.error("--resume can only be used with --mode submit")
 
-    if args.mode == "submit" and not args.resume and Path(args.output_accessions).exists():
+    if args.mode == SUBMIT_MODE and not args.resume and Path(args.output_accessions).exists():
         parser.error(
             f"Accessions file {args.output_accessions} already exists; use --resume to continue the previous run, "
             "or pass a different --output-accessions"
@@ -237,9 +241,8 @@ def get_latest_webin_cli_version() -> str:
     Raises:
         DownloadError: If fetching the version fails.
     """
-    api_url = "https://api.github.com/repos/enasequence/webin-cli/releases/latest"
     try:
-        with urllib.request.urlopen(api_url, timeout=10) as response:
+        with urllib.request.urlopen(WEBIN_CLI_LATEST_RELEASE_URL, timeout=10) as response:
             data = json.load(response)
             return data["tag_name"]
     except (urllib.error.URLError, KeyError, json.JSONDecodeError) as e:
@@ -263,7 +266,7 @@ def download_webin_cli(version: str | None = None, dest_dir: str = ".") -> str:
     if version is None:
         version = get_latest_webin_cli_version()
 
-    jar_url = f"https://github.com/enasequence/webin-cli/releases/download/{version}/webin-cli-{version}.jar"
+    jar_url = WEBIN_CLI_JAR_URL.format(version=version)
     dest_path = Path(dest_dir) / "webin-cli.jar"
 
     try:
@@ -546,12 +549,13 @@ def run_webin_cli(
         logger.debug("ena-webin-cli output:\n" + combined_log)
 
         if result.returncode == 0:
-            logger.info("✅ Submission validation succeeded" if mode == "validate" else "✅ Successfully submitted object for the first time")
+            logger.info(f"✅ {MSG_VALIDATE_SUCCESS}" if mode == VALIDATE_MODE else f"✅ {MSG_SUBMIT_SUCCESS}")
             return
 
         # Resubmission: webin-cli exits with a system error, but the object is already in the account
         if MSG_ALREADY_EXISTS in combined_log:
-            logger.info("✅ Submitted object already exists")
+            existing_accessions = dict.fromkeys(re.findall(re.escape(MSG_ALREADY_EXISTS) + r'\s*"([^"]+)"', combined_log))
+            logger.info(f"✅ {MSG_ALREADY_EXISTS} {', '.join(existing_accessions)}")
             return
 
         logger.warning(f"❌ ena-webin-cli exited with non-zero code {result.returncode}")
@@ -635,14 +639,14 @@ def check_report(output_dir: str, mode: str, context: str) -> str | None:
 
     report_text = report_path.read_text()
 
-    success_messages = [MSG_VALIDATE_SUCCESS] if mode == "validate" else [MSG_SUBMIT_SUCCESS, MSG_ALREADY_EXISTS]
+    success_messages = [MSG_VALIDATE_SUCCESS] if mode == VALIDATE_MODE else [MSG_SUBMIT_SUCCESS, MSG_ALREADY_EXISTS]
     accession = None
     error = None
     if not any(msg in report_text for msg in success_messages):
         error = f"{mode.capitalize()} success message not found in report"
         logger.error(error)
 
-    elif mode == "submit":
+    elif mode == SUBMIT_MODE:
         accession = parse_accessions_from_report(report_text, context)
         if not accession:
             error = "Expected exactly one accession of each kind in report"
@@ -796,14 +800,14 @@ def main() -> int:
             logger.debug(f"Result location for manifest {manifest}: {output_dir}")
             accession = check_report(output_dir, args.mode, args.context)
 
-            if args.mode == "submit":
+            if args.mode == SUBMIT_MODE:
                 logger.info(f"Assigned accession for {assembly_name}: {accession}")
                 accessions_to_write[assembly_name] = accession
                 # Persist progress immediately so long-running runs can resume after interruption
                 write_assigned_accessions(accessions_to_write, args.output_accessions)
             logger.info(f"Submission/validation done for {manifest}")
 
-        if args.mode == "submit":
+        if args.mode == SUBMIT_MODE:
             logger.debug(f"Submission mode complete with {len(accessions_to_write)} accession(s) captured")
         return 0
 

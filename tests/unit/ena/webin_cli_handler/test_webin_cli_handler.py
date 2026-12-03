@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from mgnify_pipelines_toolkit.ena.webin_cli_handler import MSG_ALREADY_EXISTS, MSG_SUBMIT_SUCCESS, MSG_VALIDATE_SUCCESS
+
 
 webin_version = os.getenv("WEBIN_CLI_VERSION")
 test_output_dir = Path("test_output")
@@ -31,7 +33,7 @@ class TestAssemblyE2E:
         ]
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, f"Run failed: {result.stderr}"
-        assert "Submission validation succeeded" in result.stderr
+        assert f"✅ {MSG_VALIDATE_SUCCESS}" in result.stderr
         assert "Submission/validation done for" in result.stderr
 
     def test_submit_first_time_test_server(self, tmp_path):
@@ -60,7 +62,7 @@ class TestAssemblyE2E:
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, f"Run failed: {result.stderr}"
         assert "Assigned accession for" in result.stderr
-        assert "Successfully submitted object for the first time" in result.stderr
+        assert f"✅ {MSG_SUBMIT_SUCCESS}" in result.stderr
         assert "Submission/validation done" in result.stderr
 
     def test_submit_second_time_test_server(self, tmp_path):
@@ -88,7 +90,7 @@ class TestAssemblyE2E:
         ]
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, f"Run failed: {result.stderr}"
-        assert "Submitted object already exists" in result.stderr
+        assert f"✅ {MSG_ALREADY_EXISTS}" in result.stderr
 
 
 @pytest.mark.webin_cli
@@ -111,7 +113,7 @@ class TestGenomeE2E:
         ]
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, f"Run failed: {result.stderr}"
-        assert "Submission validation succeeded" in result.stderr
+        assert f"✅ {MSG_VALIDATE_SUCCESS}" in result.stderr
         assert "Submission/validation done for" in result.stderr
 
     def test_validate_relative_fasta_without_fasta_dir_fails(self, tmp_path):
@@ -179,7 +181,7 @@ class TestGenomeE2E:
         ]
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, f"Run failed: {result.stderr}"
-        assert "Submission validation succeeded" in result.stderr
+        assert f"✅ {MSG_VALIDATE_SUCCESS}" in result.stderr
         assert "Submission/validation done for" in result.stderr
 
     def test_submit_first_time_test_server(self, tmp_path):
@@ -208,7 +210,7 @@ class TestGenomeE2E:
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, f"Run failed: {result.stderr}"
         assert "Assigned accession for" in result.stderr
-        assert "Successfully submitted object for the first time" in result.stderr
+        assert f"✅ {MSG_SUBMIT_SUCCESS}" in result.stderr
         assert "Submission/validation done for new_genome.manifest" in result.stderr
 
     def test_submit_second_time_test_server(self, tmp_path):
@@ -237,7 +239,7 @@ class TestGenomeE2E:
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, f"Run failed: {result.stderr}"
         print(result.stderr)
-        assert "Submitted object already exists" in result.stderr
+        assert f"✅ {MSG_ALREADY_EXISTS}" in result.stderr
         assert "Submission/validation done for repeat_genome.manifest" in result.stderr
 
     def test_submit_multiple_manifests_test_server(self, tmp_path):
@@ -274,7 +276,7 @@ class TestGenomeE2E:
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, f"Run failed: {result.stderr}"
         assert "Assigned accession for" in result.stderr
-        assert "Successfully submitted object for the first time" in result.stderr
+        assert f"✅ {MSG_SUBMIT_SUCCESS}" in result.stderr
         assert "first_genome.manifest" in result.stderr
         assert "second_genome.manifest" in result.stderr
         first_output_dirs = list(test_output_dir.glob(f"test_{self.timestamp}_g1_*"))
@@ -375,7 +377,7 @@ class TestReadsE2E:
         ]
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, f"Run failed: {result.stderr}"
-        assert "Submission validation succeeded" in result.stderr
+        assert f"✅ {MSG_VALIDATE_SUCCESS}" in result.stderr
         assert "Submission/validation done for" in result.stderr
 
     def test_submit_first_time_test_server(self, tmp_path):
@@ -404,7 +406,7 @@ class TestReadsE2E:
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, f"Run failed: {result.stderr}"
         assert "Assigned accession for" in result.stderr
-        assert "Successfully submitted object for the first time" in result.stderr
+        assert f"✅ {MSG_SUBMIT_SUCCESS}" in result.stderr
         assert "Submission/validation done" in result.stderr
 
     def test_submit_second_time_test_server(self, tmp_path):
@@ -432,7 +434,7 @@ class TestReadsE2E:
         ]
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, f"Run failed: {result.stderr}"
-        assert "Submitted object already exists" in result.stderr
+        assert f"✅ {MSG_ALREADY_EXISTS}" in result.stderr
         assert "Submission/validation done" in result.stderr
 
     def test_submit_resume_skips_existing_aliases(self, tmp_path):
@@ -514,7 +516,7 @@ class TestBamReadsE2E:
         ]
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, f"Run failed: {result.stderr}"
-        assert "Submission validation succeeded" in result.stderr
+        assert f"✅ {MSG_VALIDATE_SUCCESS}" in result.stderr
         assert "Submission/validation done for" in result.stderr
 
     def test_submit_first_time_test_server(self, tmp_path):
@@ -543,7 +545,7 @@ class TestBamReadsE2E:
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, f"Run failed: {result.stderr}"
         assert "Assigned accession for" in result.stderr
-        assert "Successfully submitted object for the first time" in result.stderr
+        assert f"✅ {MSG_SUBMIT_SUCCESS}" in result.stderr
         assert "Submission/validation done" in result.stderr
 
     def test_submit_second_time_test_server(self, tmp_path):
@@ -571,5 +573,5 @@ class TestBamReadsE2E:
         ]
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, f"Run failed: {result.stderr}"
-        assert "Submitted object already exists" in result.stderr
+        assert f"✅ {MSG_ALREADY_EXISTS}" in result.stderr
         assert "Submission/validation done" in result.stderr

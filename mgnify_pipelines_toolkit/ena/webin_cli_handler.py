@@ -631,7 +631,7 @@ def check_report(output_dir: str, mode: str, context: str) -> str | None:
     logger.info(f"Checking webin report {report_path}")
 
     if not report_path.exists():
-        raise WebinReportValidationError(f"Report file not found: {report_path}")
+        raise WebinReportValidationError(f"⚠️ Report file not found: {report_path}")
 
     report_text = report_path.read_text()
 

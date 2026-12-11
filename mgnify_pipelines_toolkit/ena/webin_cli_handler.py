@@ -294,9 +294,69 @@ def get_webin_credentials() -> str:
     return os.environ[ENA_WEBIN]
 
 
+JSON_MANIFEST_EXTENSION = ".json"
+MANIFEST_GLOB_PATTERNS = ("*.manifest", f"*{JSON_MANIFEST_EXTENSION}")
+
+
+def _json_manifest_value(value) -> str | list[str]:
+    """
+    Extract plain value(s) from a JSON manifest field.
+    Webin-CLI allows a field to be a scalar, an object ``{"value": ..., "attributes": {...}}``,
+    or a list of either.
+    """
+    if isinstance(value, list):
+        return [_json_manifest_value(item) for item in value]
+    if isinstance(value, dict):
+        return str(value.get("value", ""))
+    return str(value)
+
+
+def parse_json_manifest(manifest_path: Path) -> dict[str, str | list[str]]:
+    """
+    Parse a Webin-CLI JSON manifest into the same dict structure as ``parse_manifest``.
+    Field names are case-insensitive in Webin-CLI, so keys are upper-cased (e.g. ``assemblyName`` -> ``ASSEMBLYNAME``).
+    Example:
+    {
+      "study": "PRJ1",
+      "sample": "SAMEA1",
+      "name": "RUN1",
+      "fastq": [
+        {"value": "file_1.fastq.gz", "attributes": {"read_type": ["paired"]}},
+        "file_2.fastq.gz"
+      ]
+    }
+    Args:
+        manifest_path (Path): Path to the JSON manifest file.
+    Returns:
+        dict[str, str | list[str]]: field names mapped to values; FASTQ is always a list.
+    Raises:
+        ManifestValidationError: If the file is not valid JSON or is not a JSON object.
+    """
+    try:
+        with open(manifest_path, "r") as f:
+            data = json.load(f)
+    except json.JSONDecodeError as e:
+        raise ManifestValidationError(f"Invalid JSON manifest {manifest_path}: {e}") from e
+    if not isinstance(data, dict):
+        raise ManifestValidationError(f"JSON manifest must contain an object at top level: {manifest_path}")
+
+    manifest_dict = {}
+    for field, raw_value in data.items():
+        field = field.upper()
+        value = _json_manifest_value(raw_value)
+        if field == "FASTQ":
+            manifest_dict[field] = value if isinstance(value, list) else [value]
+        elif isinstance(value, list) and len(value) == 1:
+            manifest_dict[field] = value[0]
+        else:
+            manifest_dict[field] = value
+    return manifest_dict
+
+
 def parse_manifest(manifest_path: Path) -> dict[str, str | list[str]]:
     """
     Parse manifest file to extract ASSEMBLYNAME, FASTA file path, and other fields into dict.
+    Manifests with a ``.json`` extension are parsed as Webin-CLI JSON manifests, see ``parse_json_manifest``.
     Example:
     STUDY	PRJ1
     SAMPLE	SAMEA7687881
@@ -315,6 +375,10 @@ def parse_manifest(manifest_path: Path) -> dict[str, str | list[str]]:
             - keys: field names from the manifest
             - values: corresponding values from the manifest
     """
+    manifest_path = Path(manifest_path)
+    if manifest_path.suffix.lower() == JSON_MANIFEST_EXTENSION:
+        return parse_json_manifest(manifest_path)
+
     manifest_dict = {}
     with open(manifest_path, "r") as f:
         for line in f:
@@ -663,7 +727,7 @@ def resolve_manifests(manifest_input: str) -> list[str]:
     Resolve a manifest argument to a list of manifest file paths.
 
     Accepts either a single manifest file or a directory containing manifest files
-    (matched by the ``*.manifest`` glob pattern).
+    (matched by the ``*.manifest`` and ``*.json`` glob patterns).
 
     Args:
         manifest_input (str): Path to a manifest file or a directory of manifests.
@@ -673,16 +737,16 @@ def resolve_manifests(manifest_input: str) -> list[str]:
 
     Raises:
         ManifestValidationError: If the input is neither a file nor a directory,
-            or if a directory contains no ``*.manifest`` files.
+            or if a directory contains no ``*.manifest`` or ``*.json`` files.
     """
     path = Path(manifest_input)
     logger.debug(f"Resolving manifest input: {manifest_input}")
     if path.is_file():
         return [str(path)]
     elif path.is_dir():
-        manifests = sorted(path.glob("*.manifest"))
+        manifests = sorted(m for pattern in MANIFEST_GLOB_PATTERNS for m in path.glob(pattern))
         if not manifests:
-            raise ManifestValidationError(f"No .manifest files found in directory: {path}")
+            raise ManifestValidationError(f"No .manifest or .json files found in directory: {path}")
         return [str(m) for m in manifests]
     else:
         raise ManifestValidationError(f"Invalid manifest input '{manifest_input}': must be a single manifest file or a directory of manifest files.")

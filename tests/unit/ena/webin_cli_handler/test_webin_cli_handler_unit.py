@@ -20,6 +20,7 @@ from mgnify_pipelines_toolkit.ena.webin_cli_handler import (
     get_webin_credentials,
     main,
     parse_manifest,
+    resolve_manifests,
     run_webin_cli,
 )
 
@@ -62,6 +63,54 @@ class TestParseManifest:
         manifest = tmp_path / "empty.manifest"
         manifest.write_text("")
         assert parse_manifest(manifest) == {}
+
+
+class TestParseJsonManifest:
+    def test_reads_json_fastq_objects_and_strings(self, tmp_path):
+        manifest = tmp_path / "run.json"
+        manifest.write_text(
+            '{"study": "PRJ1", "name": "RUN1", "fastq": [{"value": "file1.fq.gz", "attributes": {"read_type": ["paired"]}}, "file2.fq.gz"]}'
+        )
+        result = parse_manifest(manifest)
+        assert result == {"STUDY": "PRJ1", "NAME": "RUN1", "FASTQ": ["file1.fq.gz", "file2.fq.gz"]}
+
+    def test_single_fastq_string_stored_as_list(self, tmp_path):
+        manifest = tmp_path / "run.json"
+        manifest.write_text('{"NAME": "RUN1", "FASTQ": "file1.fq.gz"}')
+        assert parse_manifest(manifest)["FASTQ"] == ["file1.fq.gz"]
+
+    def test_genome_keys_case_insensitive(self, tmp_path):
+        manifest = tmp_path / "genome.JSON"
+        manifest.write_text('{"assemblyName": "ASM1", "fasta": [{"value": "asm.fasta.gz"}], "coverage": 20.0}')
+        result = parse_manifest(manifest)
+        assert result["ASSEMBLYNAME"] == "ASM1"
+        assert result["FASTA"] == "asm.fasta.gz"
+        assert result["COVERAGE"] == "20.0"
+
+    def test_invalid_json_raises(self, tmp_path):
+        manifest = tmp_path / "bad.json"
+        manifest.write_text("NAME\tRUN1\n")
+        with pytest.raises(ManifestValidationError, match="Invalid JSON manifest"):
+            parse_manifest(manifest)
+
+    def test_non_object_json_raises(self, tmp_path):
+        manifest = tmp_path / "list.json"
+        manifest.write_text('["a"]')
+        with pytest.raises(ManifestValidationError, match="top level"):
+            parse_manifest(manifest)
+
+    def test_check_manifest_accepts_json(self, tmp_path):
+        fasta = tmp_path / "asm.fasta.gz"
+        fasta.write_text("")
+        manifest = tmp_path / "genome.json"
+        manifest.write_text(f'{{"assemblyName": "ASM1", "fasta": "{fasta}"}}')
+        assert check_manifest(str(manifest), None, "genome") == "ASM1"
+
+    def test_resolve_manifests_includes_json(self, tmp_path):
+        (tmp_path / "a.manifest").write_text("")
+        (tmp_path / "b.json").write_text("{}")
+        (tmp_path / "c.txt").write_text("")
+        assert resolve_manifests(str(tmp_path)) == [str(tmp_path / "a.manifest"), str(tmp_path / "b.json")]
 
 
 class TestCheckManifest:

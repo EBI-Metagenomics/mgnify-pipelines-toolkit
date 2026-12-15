@@ -15,13 +15,15 @@
 # limitations under the License.
 
 import argparse
-import fileinput
 import logging
+
 import pandas as pd
+
+from mgnify_pipelines_toolkit.analysis.shared.gff.io import iter_gff_rows, parse_attr_str
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s: %(message)s")
 
-SANNTIS_VERSION = "0.9.4.1"
+SANNTIS_VERSION = "0.9.6"
 
 f"""
 Script parses SanntiS GFF output and adds descriptions of annotated MIBiGs classes.
@@ -37,6 +39,27 @@ DESCRIPTIONS = {
     "Saccharide": "Carbohydrate-based natural products (e.g., aminoglycoside antibiotics)",
     "Other": "Catch-all class for clusters encoding metabolites outside main classes (e.g., cyclitols, indolocarbazoles, and phosphonates)",
 }
+
+
+def describe_mibig_class(mibig_class: str) -> str:
+    """
+    Build a description for a MIBiG class reported by SanntiS.
+    Hybrid classes (e.g. "NRP Polyketide", "Polyketide Saccharide") are space-separated,
+    so each class is described separately and the descriptions are joined with "; ".
+
+    :raises ValueError: if the class is empty or any of its parts has no description in DESCRIPTIONS.
+    """
+    if pd.isna(mibig_class) or not str(mibig_class).strip():
+        raise ValueError("Empty MIBiG class in SanntiS output, cannot build a description")
+    descriptions = []
+    for single_class in str(mibig_class).split():
+        if single_class not in DESCRIPTIONS:
+            raise ValueError(
+                f"No description for MIBiG class '{single_class}' (in '{mibig_class}'). "
+                f"Known classes: {', '.join(DESCRIPTIONS)}. Add it to DESCRIPTIONS."
+            )
+        descriptions.append(DESCRIPTIONS[single_class])
+    return "; ".join(descriptions)
 
 
 def parse_args():
@@ -55,45 +78,21 @@ def parse_args():
 
 def main():
     input_gff, output_filename = parse_args()
-    dict_list = []
-    with fileinput.hook_compressed(input_gff, "r") as file_in:
-        # TODO: to be merged with the GFF toolkit
-        for line in file_in:
-            if line.startswith("#"):
-                continue
-            info = line.strip().split("\t")[8].split(";")
-            entry_dict = {}
-            # TODO: merge this with the GFF toolkit GFF reader
-            for pair in info:
-                key, value = pair.split("=", 1)  # Ensure split only occurs at the first '=' occurrence
-                entry_dict[key] = value
-            dict_list.append(entry_dict)
+    dict_list = [parse_attr_str(cols[8]) for _, cols in iter_gff_rows(input_gff)]
 
-        # Convert to DataFrame
-        df = pd.DataFrame(dict_list)
-        df = df.rename(
-            columns={
-                "nearest_MiBIG": "nearest_mibig",
-                "nearest_MiBIG_class": "nearest_mibig_class",
-            }
-        )
-        df_grouped = df.groupby(["nearest_mibig", "nearest_mibig_class"]).size().reset_index(name="count")
-        df_grouped = df_grouped.sort_values(by="count", ascending=False)
+    df = pd.DataFrame(dict_list)
+    df = df.rename(
+        columns={
+            "nearest_MiBIG": "nearest_mibig",
+            "nearest_MiBIG_class": "nearest_mibig_class",
+        }
+    )
+    df_grouped = df.groupby(["nearest_mibig", "nearest_mibig_class"]).size().reset_index(name="count")
+    df_grouped = df_grouped.sort_values(by="count", ascending=False)
 
-        df_desc = pd.DataFrame(list(DESCRIPTIONS.items()), columns=["mibig_class", "description"])
-        df_desc = df_desc.set_index("mibig_class")
-        df_merged = df_grouped.merge(df_desc, left_on="nearest_mibig_class", right_index=True, how="left")
-        df_merged["description"] = df_merged.apply(
-            lambda row: (
-                row["nearest_mibig_class"].replace("NRP", df_desc.loc["NRP"]["description"])
-                if pd.isna(row["description"]) and "NRP" in row["nearest_mibig_class"]
-                else row["description"]
-            ),
-            axis=1,
-        )
-        df_merged = df_merged[["nearest_mibig", "nearest_mibig_class", "description", "count"]]
-        df_merged = df_merged.rename(columns={"Description": "description", "Count": "count"})
-        df_merged.to_csv(output_filename, sep="\t", index=False)
+    df_grouped["description"] = df_grouped["nearest_mibig_class"].apply(describe_mibig_class)
+    df_merged = df_grouped[["nearest_mibig", "nearest_mibig_class", "description", "count"]]
+    df_merged.to_csv(output_filename, sep="\t", index=False)
 
 
 if __name__ == "__main__":

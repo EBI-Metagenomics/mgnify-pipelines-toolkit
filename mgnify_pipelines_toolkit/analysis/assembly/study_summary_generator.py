@@ -261,7 +261,7 @@ def generate_functional_summary(
     nearest_mibig	nearest_mibig_class	description	count
     BGC0000787	Saccharide	Carbohydrate-based natural products (e.g., aminoglycoside antibiotics)	1
     BGC0000248	Polyketide	Built from iterative condensation of acetate units derived from acetyl-CoA	3
-    BGC0001327	NRP Polyketide	Nonribosomal Peptide Polyketide	2
+    BGC0001327	NRP Polyketide	Nonribosomal Peptide; Built from iterative condensation of acetate units derived from acetyl-CoA	2
 
     Antismash summary input file:
     label	description	count
@@ -534,7 +534,7 @@ def merge_functional_summaries(
     Sanntis summary input:
     nearest_mibig	nearest_mibig_class	description	ERZ1049440	ERZ1049443
     BGC0001356	RiPP	Ribosomally synthesised and Post-translationally modified Peptide	230	185
-    BGC0001432	NRP Polyketide	Nonribosomal Peptide Polyketide	0	8
+    BGC0001432	NRP Polyketide	Nonribosomal Peptide; Built from iterative condensation of acetate units derived from acetyl-CoA	0	8
 
     Antismash summary input:
     label	description	ERZ1049440	ERZ1049443

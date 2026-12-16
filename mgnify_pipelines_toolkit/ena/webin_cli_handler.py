@@ -294,8 +294,10 @@ def get_webin_credentials() -> str:
     return os.environ[ENA_WEBIN]
 
 
-JSON_MANIFEST_EXTENSION = ".json"
-MANIFEST_GLOB_PATTERNS = ("*.manifest", f"*{JSON_MANIFEST_EXTENSION}")
+# Manifests are small text files; larger files in a manifest directory (e.g. FASTA) are skipped without reading them
+MAX_MANIFEST_SIZE_BYTES = 1024 * 1024
+# In a manifest directory, files with these extensions must be valid manifests: the run fails instead of skipping them
+MANIFEST_EXTENSIONS = (".manifest", ".json")
 
 
 def _json_manifest_value(value) -> str | list[str]:
@@ -353,10 +355,22 @@ def parse_json_manifest(manifest_path: Path) -> dict[str, str | list[str]]:
     return manifest_dict
 
 
+def is_json_manifest(manifest_path: Path) -> bool:
+    """
+    Detect a JSON manifest the same way Webin-CLI does (``ManifestReader.isJsonBasedFormat``):
+    by content, not by file name. The manifest is JSON if its first line, with surrounding
+    whitespace removed, starts with ``{`` or ``[``.
+    """
+    with open(manifest_path, "r") as f:
+        first_line = f.readline().strip()
+    return first_line.startswith(("{", "["))
+
+
 def parse_manifest(manifest_path: Path) -> dict[str, str | list[str]]:
     """
     Parse manifest file to extract ASSEMBLYNAME, FASTA file path, and other fields into dict.
-    Manifests with a ``.json`` extension are parsed as Webin-CLI JSON manifests, see ``parse_json_manifest``.
+    The format is detected from the content, as in Webin-CLI (see ``is_json_manifest``):
+    JSON manifests are parsed by ``parse_json_manifest``, everything else as tab-separated key-value lines.
     Example:
     STUDY	PRJ1
     SAMPLE	SAMEA7687881
@@ -376,25 +390,56 @@ def parse_manifest(manifest_path: Path) -> dict[str, str | list[str]]:
             - values: corresponding values from the manifest
     """
     manifest_path = Path(manifest_path)
-    if manifest_path.suffix.lower() == JSON_MANIFEST_EXTENSION:
-        return parse_json_manifest(manifest_path)
+    try:
+        if is_json_manifest(manifest_path):
+            return parse_json_manifest(manifest_path)
 
-    manifest_dict = {}
-    with open(manifest_path, "r") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue  # skip empty lines
-            parts = line.split(None, 1)  # split on any whitespace
-            if len(parts) != 2:
-                continue  # skip malformed lines
-            field, value = parts
-            # For reads manifest, we can have multiple FASTQ lines, so we store them in a list
-            if field == "FASTQ":
-                manifest_dict.setdefault("FASTQ", []).append(value)
-            else:
-                manifest_dict[field] = value
-    return manifest_dict
+        manifest_dict = {}
+        with open(manifest_path, "r") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue  # skip empty lines
+                parts = line.split(None, 1)  # split on any whitespace
+                if len(parts) != 2:
+                    continue  # skip malformed lines
+                field, value = parts
+                # For reads manifest, we can have multiple FASTQ lines, so we store them in a list
+                if field == "FASTQ":
+                    manifest_dict.setdefault("FASTQ", []).append(value)
+                else:
+                    manifest_dict[field] = value
+        return manifest_dict
+    except UnicodeDecodeError as e:
+        raise ManifestValidationError(f"Manifest is not a text file: {manifest_path}") from e
+
+
+def get_manifest_alias(manifest_dict: dict[str, str | list[str]]) -> str | None:
+    """
+    Return the manifest alias (ASSEMBLYNAME or NAME) used for output folder naming and accessions tracking.
+    """
+    return manifest_dict.get("ASSEMBLYNAME") or manifest_dict.get("NAME")
+
+
+def get_not_manifest_reason(path: Path) -> str | None:
+    """
+    Check whether a file from a manifest directory can be read as a Webin-CLI manifest.
+    A file is a manifest if it is not larger than ``MAX_MANIFEST_SIZE_BYTES``, is parsed by ``parse_manifest``
+    (JSON or tab-separated text) and has an ASSEMBLYNAME or NAME field.
+    Args:
+        path (Path): Path to a file.
+    Returns:
+        str | None: None if the file is a manifest, otherwise the reason why it is not.
+    """
+    if path.stat().st_size > MAX_MANIFEST_SIZE_BYTES:
+        return f"larger than {MAX_MANIFEST_SIZE_BYTES} bytes"
+    try:
+        manifest_dict = parse_manifest(path)
+    except ManifestValidationError as e:
+        return str(e)
+    if not get_manifest_alias(manifest_dict):
+        return "neither ASSEMBLYNAME, nor NAME field found"
+    return None
 
 
 def check_manifest(manifest_file: str, input_dir: str | None, context: str) -> str:
@@ -414,7 +459,7 @@ def check_manifest(manifest_file: str, input_dir: str | None, context: str) -> s
     if not manifest_path.exists():
         raise ManifestValidationError(f"Manifest file does not exist: {manifest_path}")
     manifest_dict = parse_manifest(manifest_path)
-    alias = manifest_dict.get("ASSEMBLYNAME") or manifest_dict.get("NAME")
+    alias = get_manifest_alias(manifest_dict)
     if not alias:
         raise ManifestValidationError(f"Neither ASSEMBLYNAME, nor NAME field found in {manifest_path}")
 
@@ -726,8 +771,11 @@ def resolve_manifests(manifest_input: str) -> list[str]:
     """
     Resolve a manifest argument to a list of manifest file paths.
 
-    Accepts either a single manifest file or a directory containing manifest files
-    (matched by the ``*.manifest`` and ``*.json`` glob patterns).
+    Accepts either a single manifest file or a directory containing manifest files.
+    In a directory, every file is checked by its content, not by its name (see ``get_not_manifest_reason``).
+    Files that cannot be read as a manifest are skipped with a warning (e.g. data files, reports),
+    unless their extension is in ``MANIFEST_EXTENSIONS``: such files are expected to be manifests,
+    so the run fails, listing all of them. Subdirectories are not searched.
 
     Args:
         manifest_input (str): Path to a manifest file or a directory of manifests.
@@ -737,16 +785,28 @@ def resolve_manifests(manifest_input: str) -> list[str]:
 
     Raises:
         ManifestValidationError: If the input is neither a file nor a directory,
-            or if a directory contains no ``*.manifest`` or ``*.json`` files.
+            if a directory contains a ``.manifest`` or ``.json`` file that is not a valid manifest,
+            or if a directory contains no manifest files.
     """
     path = Path(manifest_input)
     logger.debug(f"Resolving manifest input: {manifest_input}")
     if path.is_file():
         return [str(path)]
     elif path.is_dir():
-        manifests = sorted(m for pattern in MANIFEST_GLOB_PATTERNS for m in path.glob(pattern))
+        manifests = []
+        invalid_manifests = []
+        for file_path in sorted(f for f in path.iterdir() if f.is_file()):
+            reason = get_not_manifest_reason(file_path)
+            if reason is None:
+                manifests.append(file_path)
+            elif file_path.suffix.lower() in MANIFEST_EXTENSIONS:
+                invalid_manifests.append(f"{file_path}: {reason}")
+            else:
+                logger.warning(f"Skipping {file_path}: {reason}, not a manifest")
+        if invalid_manifests:
+            raise ManifestValidationError(f"Invalid manifest file(s) in directory {path}:\n" + "\n".join(invalid_manifests))
         if not manifests:
-            raise ManifestValidationError(f"No .manifest or .json files found in directory: {path}")
+            raise ManifestValidationError(f"No manifest files found in directory: {path}")
         return [str(m) for m in manifests]
     else:
         raise ManifestValidationError(f"Invalid manifest input '{manifest_input}': must be a single manifest file or a directory of manifest files.")

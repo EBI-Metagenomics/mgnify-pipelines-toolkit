@@ -298,6 +298,18 @@ def get_webin_credentials() -> str:
 MAX_MANIFEST_SIZE_BYTES = 1024 * 1024
 # In a manifest directory, files with these extensions must be valid manifests: the run fails instead of skipping them
 MANIFEST_EXTENSIONS = (".manifest", ".json")
+# Characters ignored in manifest field names, as in Webin-CLI ManifestFieldDefinition.matchNameCaseAndPunctuationInsensitively
+MANIFEST_FIELD_NAME_IGNORED_CHARS = re.compile(r"[ _-]+")
+
+
+def normalise_manifest_field_name(field: str) -> str:
+    """
+    Normalise a manifest field name the way Webin-CLI matches field names: case-insensitively,
+    ignoring spaces, underscores and hyphens.
+    E.g. ``assembly_name``, ``Assembly-Name`` and ``assemblyName`` all become ``ASSEMBLYNAME``.
+    Webin-CLI also accepts field name synonyms, which are not handled here.
+    """
+    return MANIFEST_FIELD_NAME_IGNORED_CHARS.sub("", field).upper()
 
 
 def _json_manifest_value(value) -> str | list[str]:
@@ -316,7 +328,7 @@ def _json_manifest_value(value) -> str | list[str]:
 def parse_json_manifest(manifest_path: Path) -> dict[str, str | list[str]]:
     """
     Parse a Webin-CLI JSON manifest into the same dict structure as ``parse_manifest``.
-    Field names are case-insensitive in Webin-CLI, so keys are upper-cased (e.g. ``assemblyName`` -> ``ASSEMBLYNAME``).
+    Field names are normalised by ``normalise_manifest_field_name`` (e.g. ``assembly_name`` -> ``ASSEMBLYNAME``).
     Example:
     {
       "study": "PRJ1",
@@ -344,7 +356,7 @@ def parse_json_manifest(manifest_path: Path) -> dict[str, str | list[str]]:
 
     manifest_dict = {}
     for field, raw_value in data.items():
-        field = field.upper()
+        field = normalise_manifest_field_name(field)
         value = _json_manifest_value(raw_value)
         if field == "FASTQ":
             manifest_dict[field] = value if isinstance(value, list) else [value]
@@ -371,6 +383,7 @@ def parse_manifest(manifest_path: Path) -> dict[str, str | list[str]]:
     Parse manifest file to extract ASSEMBLYNAME, FASTA file path, and other fields into dict.
     The format is detected from the content, as in Webin-CLI (see ``is_json_manifest``):
     JSON manifests are parsed by ``parse_json_manifest``, everything else as tab-separated key-value lines.
+    In both formats, field names are normalised by ``normalise_manifest_field_name`` (e.g. ``assembly_name`` -> ``ASSEMBLYNAME``).
     Example:
     STUDY	PRJ1
     SAMPLE	SAMEA7687881
@@ -404,6 +417,7 @@ def parse_manifest(manifest_path: Path) -> dict[str, str | list[str]]:
                 if len(parts) != 2:
                     continue  # skip malformed lines
                 field, value = parts
+                field = normalise_manifest_field_name(field)
                 # For reads manifest, we can have multiple FASTQ lines, so we store them in a list
                 if field == "FASTQ":
                     manifest_dict.setdefault("FASTQ", []).append(value)

@@ -59,6 +59,16 @@ class TestParseManifest:
         result = parse_manifest(manifest)
         assert result == {"STUDY": "PRJ1"}
 
+    def test_field_names_are_normalised(self, tmp_path):
+        manifest = tmp_path / "genome.manifest"
+        manifest.write_text("assembly_name\tASM1\nRun-Ref\tERR1\nfasta\tasm.fasta.gz\n")
+        assert parse_manifest(manifest) == {"ASSEMBLYNAME": "ASM1", "RUNREF": "ERR1", "FASTA": "asm.fasta.gz"}
+
+    def test_fastq_field_name_is_normalised(self, tmp_path):
+        manifest = tmp_path / "reads.manifest"
+        manifest.write_text("name\tRUN1\nfastq\tfile1.fq.gz\nFast_Q\tfile2.fq.gz\n")
+        assert parse_manifest(manifest) == {"NAME": "RUN1", "FASTQ": ["file1.fq.gz", "file2.fq.gz"]}
+
     def test_empty_manifest_returns_empty_dict(self, tmp_path):
         manifest = tmp_path / "empty.manifest"
         manifest.write_text("")
@@ -86,6 +96,19 @@ class TestParseJsonManifest:
         assert result["ASSEMBLYNAME"] == "ASM1"
         assert result["FASTA"] == "asm.fasta.gz"
         assert result["COVERAGE"] == "20.0"
+
+    @pytest.mark.parametrize("field_name", ["assembly_name", "Assembly-Name", "assembly name", "ASSEMBLY__NAME", "assemblyName"])
+    def test_json_field_names_are_normalised(self, tmp_path, field_name):
+        manifest = tmp_path / "genome.json"
+        manifest.write_text(f'{{"{field_name}": "A1", "fasta": "asm.fasta.gz"}}')
+        assert parse_manifest(manifest) == {"ASSEMBLYNAME": "A1", "FASTA": "asm.fasta.gz"}
+
+    def test_check_manifest_accepts_json_with_underscored_assembly_name(self, tmp_path):
+        fasta = tmp_path / "asm.fasta.gz"
+        fasta.write_text("")
+        manifest = tmp_path / "genome.json"
+        manifest.write_text(f'{{"assembly_name": "A1", "fasta": "{fasta}"}}')
+        assert check_manifest(str(manifest), None, "genome") == "A1"
 
     def test_invalid_json_raises(self, tmp_path):
         manifest = tmp_path / "bad.json"

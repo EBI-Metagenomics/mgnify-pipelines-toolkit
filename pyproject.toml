@@ -1,6 +1,6 @@
 [project]
 name = "mgnify_pipelines_toolkit"
-version = "1.5.8"
+version = "1.5.9"
 readme = "README.md"
 license = { text = "Apache Software License 2.0" }
 authors = [
@@ -112,6 +112,10 @@ dev = [
     "pre-commit==4.2.0",
     "ruff==0.8.4",
 ]
+
+[tool.uv]
+# Older uv versions rewrite uv.lock with an older lockfile revision, causing noisy diffs
+required-version = ">=0.12"
 
 [tool.ruff]
 line-length = 150

@@ -20,6 +20,7 @@ from mgnify_pipelines_toolkit.ena.webin_cli_handler import (
     get_webin_credentials,
     main,
     parse_manifest,
+    resolve_manifests,
     run_webin_cli,
 )
 
@@ -58,10 +59,141 @@ class TestParseManifest:
         result = parse_manifest(manifest)
         assert result == {"STUDY": "PRJ1"}
 
+    def test_field_names_are_normalised(self, tmp_path):
+        manifest = tmp_path / "genome.manifest"
+        manifest.write_text("assembly_name\tASM1\nRun-Ref\tERR1\nfasta\tasm.fasta.gz\n")
+        assert parse_manifest(manifest) == {"ASSEMBLYNAME": "ASM1", "RUNREF": "ERR1", "FASTA": "asm.fasta.gz"}
+
+    def test_fastq_field_name_is_normalised(self, tmp_path):
+        manifest = tmp_path / "reads.manifest"
+        manifest.write_text("name\tRUN1\nfastq\tfile1.fq.gz\nFast_Q\tfile2.fq.gz\n")
+        assert parse_manifest(manifest) == {"NAME": "RUN1", "FASTQ": ["file1.fq.gz", "file2.fq.gz"]}
+
     def test_empty_manifest_returns_empty_dict(self, tmp_path):
         manifest = tmp_path / "empty.manifest"
         manifest.write_text("")
         assert parse_manifest(manifest) == {}
+
+
+class TestParseJsonManifest:
+    def test_reads_json_fastq_objects_and_strings(self, tmp_path):
+        manifest = tmp_path / "run.json"
+        manifest.write_text(
+            '{"study": "PRJ1", "name": "RUN1", "fastq": [{"value": "file1.fq.gz", "attributes": {"read_type": ["paired"]}}, "file2.fq.gz"]}'
+        )
+        result = parse_manifest(manifest)
+        assert result == {"STUDY": "PRJ1", "NAME": "RUN1", "FASTQ": ["file1.fq.gz", "file2.fq.gz"]}
+
+    def test_single_fastq_string_stored_as_list(self, tmp_path):
+        manifest = tmp_path / "run.json"
+        manifest.write_text('{"NAME": "RUN1", "FASTQ": "file1.fq.gz"}')
+        assert parse_manifest(manifest)["FASTQ"] == ["file1.fq.gz"]
+
+    def test_genome_keys_case_insensitive(self, tmp_path):
+        manifest = tmp_path / "genome.JSON"
+        manifest.write_text('{"assemblyName": "ASM1", "fasta": [{"value": "asm.fasta.gz"}], "coverage": 20.0}')
+        result = parse_manifest(manifest)
+        assert result["ASSEMBLYNAME"] == "ASM1"
+        assert result["FASTA"] == "asm.fasta.gz"
+        assert result["COVERAGE"] == "20.0"
+
+    @pytest.mark.parametrize("field_name", ["assembly_name", "Assembly-Name", "assembly name", "ASSEMBLY__NAME", "assemblyName"])
+    def test_json_field_names_are_normalised(self, tmp_path, field_name):
+        manifest = tmp_path / "genome.json"
+        manifest.write_text(f'{{"{field_name}": "A1", "fasta": "asm.fasta.gz"}}')
+        assert parse_manifest(manifest) == {"ASSEMBLYNAME": "A1", "FASTA": "asm.fasta.gz"}
+
+    def test_check_manifest_accepts_json_with_underscored_assembly_name(self, tmp_path):
+        fasta = tmp_path / "asm.fasta.gz"
+        fasta.write_text("")
+        manifest = tmp_path / "genome.json"
+        manifest.write_text(f'{{"assembly_name": "A1", "fasta": "{fasta}"}}')
+        assert check_manifest(str(manifest), None, "genome") == "A1"
+
+    def test_invalid_json_raises(self, tmp_path):
+        manifest = tmp_path / "bad.json"
+        manifest.write_text('{"NAME": "RUN1",\n')
+        with pytest.raises(ManifestValidationError, match="Invalid JSON manifest"):
+            parse_manifest(manifest)
+
+    @pytest.mark.parametrize("file_name", ["genome.manifest", "manifest.txt", "genome"])
+    def test_json_detected_by_content_not_extension(self, tmp_path, file_name):
+        manifest = tmp_path / file_name
+        # Leading whitespace on the first line is ignored, as in Webin-CLI
+        manifest.write_text('  {"assemblyName": "ASM1",\n "fasta": "asm.fasta.gz"}\n')
+        assert parse_manifest(manifest) == {"ASSEMBLYNAME": "ASM1", "FASTA": "asm.fasta.gz"}
+
+    def test_key_value_content_in_json_named_file(self, tmp_path):
+        manifest = tmp_path / "genome.json"
+        manifest.write_text("ASSEMBLYNAME\tASM1\nFASTA\tasm.fasta.gz\n")
+        assert parse_manifest(manifest) == {"ASSEMBLYNAME": "ASM1", "FASTA": "asm.fasta.gz"}
+
+    def test_check_manifest_accepts_json_with_manifest_extension(self, tmp_path):
+        fasta = tmp_path / "asm.fasta.gz"
+        fasta.write_text("")
+        manifest = tmp_path / "foo.manifest"
+        manifest.write_text(f'{{"assemblyName": "ASM1", "fasta": "{fasta}"}}')
+        assert check_manifest(str(manifest), None, "genome") == "ASM1"
+
+    def test_non_object_json_raises(self, tmp_path):
+        manifest = tmp_path / "list.json"
+        manifest.write_text('["a"]')
+        with pytest.raises(ManifestValidationError, match="top level"):
+            parse_manifest(manifest)
+
+    def test_check_manifest_accepts_json(self, tmp_path):
+        fasta = tmp_path / "asm.fasta.gz"
+        fasta.write_text("")
+        manifest = tmp_path / "genome.json"
+        manifest.write_text(f'{{"assemblyName": "ASM1", "fasta": "{fasta}"}}')
+        assert check_manifest(str(manifest), None, "genome") == "ASM1"
+
+    def test_non_text_file_raises(self, tmp_path):
+        manifest = tmp_path / "asm.fasta.gz"
+        manifest.write_bytes(b"\x1f\x8b\x08\x00\xff\xfe\xfd")
+        with pytest.raises(ManifestValidationError, match="not a text file"):
+            parse_manifest(manifest)
+
+
+class TestResolveManifests:
+    def test_single_file_is_returned_without_checks(self, tmp_path):
+        manifest = tmp_path / "anything.txt"
+        manifest.write_text("")
+        assert resolve_manifests(str(manifest)) == [str(manifest)]
+
+    def test_directory_takes_files_by_name(self, tmp_path):
+        for name in ("a.manifest", "b.json", "c.MANIFEST", "manifest.txt", "d_manifest", "e.JSON"):
+            (tmp_path / name).write_text("")
+        for name in ("asm.fasta.gz", "reads.fastq.gz", "notes.txt", "f.json.gz"):
+            (tmp_path / name).write_text("")
+        (tmp_path / "subdir.manifest").mkdir()
+        (tmp_path / "subdir.manifest" / "nested.manifest").write_text("")
+        expected = ["a.manifest", "b.json", "c.MANIFEST", "d_manifest", "e.JSON", "manifest.txt"]
+        assert resolve_manifests(str(tmp_path)) == [str(tmp_path / name) for name in expected]
+
+    def test_directory_skips_webin_cli_output(self, tmp_path):
+        (tmp_path / "genome.manifest").write_text("ASSEMBLYNAME\tASM1\n")
+        (tmp_path / "genome.manifest.report").write_text("INFO : Submission(s) validated successfully.\n")
+        (tmp_path / "GENOME.MANIFEST.REPORT").write_text("")
+        (tmp_path / "submit.json").write_text('["c6d6439fc5d34e41ed391abbdf5ca416", "9712a19ed036d904918f86ae52aac3a5"]')
+        assert resolve_manifests(str(tmp_path)) == [str(tmp_path / "genome.manifest")]
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            '{"assemblyName": "ASM1", "fasta": "asm.fasta.gz"}',  # a manifest named submit.json
+            '[{"assemblyName": "ASM1"}]',  # list of objects, not Webin-CLI output
+            '{"assemblyName": ',  # broken JSON: taken, so check_manifest reports the error
+        ],
+    )
+    def test_directory_takes_submit_json_that_is_not_webin_cli_output(self, tmp_path, content):
+        (tmp_path / "submit.json").write_text(content)
+        assert resolve_manifests(str(tmp_path)) == [str(tmp_path / "submit.json")]
+
+    def test_directory_without_manifests_raises(self, tmp_path):
+        (tmp_path / "asm.fasta").write_text(">contig_1\nACGT\n")
+        with pytest.raises(ManifestValidationError, match="No manifest files"):
+            resolve_manifests(str(tmp_path))
 
 
 class TestCheckManifest:

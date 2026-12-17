@@ -294,10 +294,6 @@ def get_webin_credentials() -> str:
     return os.environ[ENA_WEBIN]
 
 
-# Manifests are small text files; larger files in a manifest directory (e.g. FASTA) are skipped without reading them
-MAX_MANIFEST_SIZE_BYTES = 1024 * 1024
-# In a manifest directory, files with these extensions must be valid manifests: the run fails instead of skipping them
-MANIFEST_EXTENSIONS = (".manifest", ".json")
 # Characters ignored in manifest field names, as in Webin-CLI ManifestFieldDefinition.matchNameCaseAndPunctuationInsensitively
 MANIFEST_FIELD_NAME_IGNORED_CHARS = re.compile(r"[ _-]+")
 
@@ -433,27 +429,6 @@ def get_manifest_alias(manifest_dict: dict[str, str | list[str]]) -> str | None:
     Return the manifest alias (ASSEMBLYNAME or NAME) used for output folder naming and accessions tracking.
     """
     return manifest_dict.get("ASSEMBLYNAME") or manifest_dict.get("NAME")
-
-
-def get_not_manifest_reason(path: Path) -> str | None:
-    """
-    Check whether a file from a manifest directory can be read as a Webin-CLI manifest.
-    A file is a manifest if it is not larger than ``MAX_MANIFEST_SIZE_BYTES``, is parsed by ``parse_manifest``
-    (JSON or tab-separated text) and has an ASSEMBLYNAME or NAME field.
-    Args:
-        path (Path): Path to a file.
-    Returns:
-        str | None: None if the file is a manifest, otherwise the reason why it is not.
-    """
-    if path.stat().st_size > MAX_MANIFEST_SIZE_BYTES:
-        return f"larger than {MAX_MANIFEST_SIZE_BYTES} bytes"
-    try:
-        manifest_dict = parse_manifest(path)
-    except ManifestValidationError as e:
-        return str(e)
-    if not get_manifest_alias(manifest_dict):
-        return "neither ASSEMBLYNAME, nor NAME field found"
-    return None
 
 
 def check_manifest(manifest_file: str, input_dir: str | None, context: str) -> str:
@@ -781,15 +756,48 @@ def check_report(output_dir: str, mode: str, context: str) -> str | None:
     return accession
 
 
+# Webin-CLI output files that can be found next to manifests and match the manifest file name rule
+WEBIN_CLI_MANIFEST_REPORT_SUFFIX = ".manifest.report"
+WEBIN_CLI_SUBMIT_JSON = "submit.json"
+
+
+def is_webin_cli_submit_json(path: Path) -> bool:
+    """
+    Check whether a file is the ``submit.json`` written by Webin-CLI: a JSON list of strings (file checksums).
+    A manifest is never a list of strings, so a ``submit.json`` that is a manifest is not matched.
+    """
+    if path.name.lower() != WEBIN_CLI_SUBMIT_JSON:
+        return False
+    try:
+        with open(path, "r") as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return False
+    return isinstance(data, list) and all(isinstance(item, str) for item in data)
+
+
+def is_manifest_file_name(path: Path) -> bool:
+    """
+    Check whether a file in a manifest directory is a manifest by its name:
+    the name contains ``manifest`` or ends with ``.json`` (case-insensitive).
+    Webin-CLI output is excluded: ``*.manifest.report`` reports and its ``submit.json`` (see ``is_webin_cli_submit_json``).
+    The manifest format itself is detected from the content (see ``is_json_manifest``).
+    """
+    name = path.name.lower()
+    if not ("manifest" in name or name.endswith(".json")):
+        return False
+    if name.endswith(WEBIN_CLI_MANIFEST_REPORT_SUFFIX) or is_webin_cli_submit_json(path):
+        logger.info(f"Skipping {path}: Webin-CLI output, not a manifest")
+        return False
+    return True
+
+
 def resolve_manifests(manifest_input: str) -> list[str]:
     """
     Resolve a manifest argument to a list of manifest file paths.
 
     Accepts either a single manifest file or a directory containing manifest files.
-    In a directory, every file is checked by its content, not by its name (see ``get_not_manifest_reason``).
-    Files that cannot be read as a manifest are skipped with a warning (e.g. data files, reports),
-    unless their extension is in ``MANIFEST_EXTENSIONS``: such files are expected to be manifests,
-    so the run fails, listing all of them. Subdirectories are not searched.
+    In a directory, only files selected by ``is_manifest_file_name`` are taken. Subdirectories are not searched.
 
     Args:
         manifest_input (str): Path to a manifest file or a directory of manifests.
@@ -799,7 +807,6 @@ def resolve_manifests(manifest_input: str) -> list[str]:
 
     Raises:
         ManifestValidationError: If the input is neither a file nor a directory,
-            if a directory contains a ``.manifest`` or ``.json`` file that is not a valid manifest,
             or if a directory contains no manifest files.
     """
     path = Path(manifest_input)
@@ -807,20 +814,9 @@ def resolve_manifests(manifest_input: str) -> list[str]:
     if path.is_file():
         return [str(path)]
     elif path.is_dir():
-        manifests = []
-        invalid_manifests = []
-        for file_path in sorted(f for f in path.iterdir() if f.is_file()):
-            reason = get_not_manifest_reason(file_path)
-            if reason is None:
-                manifests.append(file_path)
-            elif file_path.suffix.lower() in MANIFEST_EXTENSIONS:
-                invalid_manifests.append(f"{file_path}: {reason}")
-            else:
-                logger.warning(f"Skipping {file_path}: {reason}, not a manifest")
-        if invalid_manifests:
-            raise ManifestValidationError(f"Invalid manifest file(s) in directory {path}:\n" + "\n".join(invalid_manifests))
+        manifests = sorted(f for f in path.iterdir() if f.is_file() and is_manifest_file_name(f))
         if not manifests:
-            raise ManifestValidationError(f"No manifest files found in directory: {path}")
+            raise ManifestValidationError(f"No manifest files (name containing 'manifest' or ending with '.json') found in directory: {path}")
         return [str(m) for m in manifests]
     else:
         raise ManifestValidationError(f"Invalid manifest input '{manifest_input}': must be a single manifest file or a directory of manifest files.")

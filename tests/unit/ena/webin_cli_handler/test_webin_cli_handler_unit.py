@@ -161,75 +161,38 @@ class TestResolveManifests:
         manifest.write_text("")
         assert resolve_manifests(str(manifest)) == [str(manifest)]
 
-    def test_directory_accepts_manifests_with_any_name(self, tmp_path):
-        (tmp_path / "a.manifest").write_text("ASSEMBLYNAME\tASM1\nFASTA\ta.fasta.gz\n")
-        (tmp_path / "b.json").write_text('{"assemblyName": "ASM2", "fasta": "b.fasta.gz"}')
-        (tmp_path / "c.txt").write_text('{"name": "RUN1", "fastq": "c.fq.gz"}')
-        (tmp_path / "d").write_text("NAME\tRUN2\nFASTQ\td.fq.gz\n")
-        assert resolve_manifests(str(tmp_path)) == [str(tmp_path / name) for name in ("a.manifest", "b.json", "c.txt", "d")]
+    def test_directory_takes_files_by_name(self, tmp_path):
+        for name in ("a.manifest", "b.json", "c.MANIFEST", "manifest.txt", "d_manifest", "e.JSON"):
+            (tmp_path / name).write_text("")
+        for name in ("asm.fasta.gz", "reads.fastq.gz", "notes.txt", "f.json.gz"):
+            (tmp_path / name).write_text("")
+        (tmp_path / "subdir.manifest").mkdir()
+        (tmp_path / "subdir.manifest" / "nested.manifest").write_text("")
+        expected = ["a.manifest", "b.json", "c.MANIFEST", "d_manifest", "e.JSON", "manifest.txt"]
+        assert resolve_manifests(str(tmp_path)) == [str(tmp_path / name) for name in expected]
 
-    def test_directory_skips_files_that_are_not_manifests(self, tmp_path, caplog):
-        (tmp_path / "good.manifest").write_text("ASSEMBLYNAME\tASM1\nFASTA\tasm.fasta.gz\n")
-        (tmp_path / "asm.fasta.gz").write_bytes(b"\x1f\x8b\x08\x00\xff\xfe\xfd")  # binary
-        (tmp_path / "asm.fasta").write_text(">contig_1 length=10\nACGTACGTAC\n")  # text without alias
-        (tmp_path / "good.manifest.report").write_text("INFO : Submission(s) validated successfully.\n")
-        (tmp_path / "notes.txt").write_text('{"assemblyName": "ASM2",\n')  # broken JSON, but not a manifest extension
-        (tmp_path / "subdir").mkdir()
-        (tmp_path / "subdir" / "nested.manifest").write_text("ASSEMBLYNAME\tASM4\n")
-        with caplog.at_level("WARNING"):
-            assert resolve_manifests(str(tmp_path)) == [str(tmp_path / "good.manifest")]
-        skipped = {record.getMessage().split(":")[0] for record in caplog.records}
-        assert skipped == {f"Skipping {tmp_path / name}" for name in ("asm.fasta.gz", "asm.fasta", "good.manifest.report", "notes.txt")}
-
-    def test_directory_skips_large_files_without_reading(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("mgnify_pipelines_toolkit.ena.webin_cli_handler.MAX_MANIFEST_SIZE_BYTES", 10)
-        (tmp_path / "small.manifest").write_text("NAME\tRUN1\n")
-        (tmp_path / "large.txt").write_text("NAME\tRUN2\nFASTQ\tfile.fq.gz\n")
-        assert resolve_manifests(str(tmp_path)) == [str(tmp_path / "small.manifest")]
+    def test_directory_skips_webin_cli_output(self, tmp_path):
+        (tmp_path / "genome.manifest").write_text("ASSEMBLYNAME\tASM1\n")
+        (tmp_path / "genome.manifest.report").write_text("INFO : Submission(s) validated successfully.\n")
+        (tmp_path / "GENOME.MANIFEST.REPORT").write_text("")
+        (tmp_path / "submit.json").write_text('["c6d6439fc5d34e41ed391abbdf5ca416", "9712a19ed036d904918f86ae52aac3a5"]')
+        assert resolve_manifests(str(tmp_path)) == [str(tmp_path / "genome.manifest")]
 
     @pytest.mark.parametrize(
-        "file_name, content, reason",
+        "content",
         [
-            ("bad.json", '{"assemblyName": "ASM2",\n', "Invalid JSON manifest"),
-            ("list.json", '[{"assemblyName": "ASM3"}]', "top level"),
-            ("no_alias.manifest", "STUDY\tPRJ1\nFASTA\tasm.fasta.gz\n", "neither ASSEMBLYNAME, nor NAME"),
-            ("empty.manifest", "", "neither ASSEMBLYNAME, nor NAME"),
-            ("UPPER.MANIFEST", "STUDY\tPRJ1\n", "neither ASSEMBLYNAME, nor NAME"),
-            ("binary.json", b"\xff\xfe\xfd", "not a text file"),
+            '{"assemblyName": "ASM1", "fasta": "asm.fasta.gz"}',  # a manifest named submit.json
+            '[{"assemblyName": "ASM1"}]',  # list of objects, not Webin-CLI output
+            '{"assemblyName": ',  # broken JSON: taken, so check_manifest reports the error
         ],
     )
-    def test_directory_invalid_manifest_extension_raises(self, tmp_path, file_name, content, reason):
-        (tmp_path / "good.manifest").write_text("ASSEMBLYNAME\tASM1\n")
-        bad = tmp_path / file_name
-        if isinstance(content, bytes):
-            bad.write_bytes(content)
-        else:
-            bad.write_text(content)
-        with pytest.raises(ManifestValidationError, match="Invalid manifest file") as e:
-            resolve_manifests(str(tmp_path))
-        assert f"{bad}: " in str(e.value)
-        assert reason in str(e.value)
-
-    def test_directory_large_manifest_extension_raises(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("mgnify_pipelines_toolkit.ena.webin_cli_handler.MAX_MANIFEST_SIZE_BYTES", 10)
-        (tmp_path / "large.manifest").write_text("NAME\tRUN2\nFASTQ\tfile.fq.gz\n")
-        with pytest.raises(ManifestValidationError, match="larger than 10 bytes"):
-            resolve_manifests(str(tmp_path))
-
-    def test_directory_lists_all_invalid_manifests(self, tmp_path):
-        (tmp_path / "a.manifest").write_text("STUDY\tPRJ1\n")
-        (tmp_path / "b.json").write_text("{")
-        (tmp_path / "c.manifest").write_text("ASSEMBLYNAME\tASM1\n")
-        with pytest.raises(ManifestValidationError) as e:
-            resolve_manifests(str(tmp_path))
-        message = str(e.value)
-        assert f"{tmp_path / 'a.manifest'}: " in message
-        assert f"{tmp_path / 'b.json'}: " in message
-        assert "c.manifest" not in message
+    def test_directory_takes_submit_json_that_is_not_webin_cli_output(self, tmp_path, content):
+        (tmp_path / "submit.json").write_text(content)
+        assert resolve_manifests(str(tmp_path)) == [str(tmp_path / "submit.json")]
 
     def test_directory_without_manifests_raises(self, tmp_path):
         (tmp_path / "asm.fasta").write_text(">contig_1\nACGT\n")
-        with pytest.raises(ManifestValidationError, match="No manifest files found"):
+        with pytest.raises(ManifestValidationError, match="No manifest files"):
             resolve_manifests(str(tmp_path))
 
 

@@ -14,7 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Changed
 
 - `webin_cli_handler`: manifests are read the way Webin-CLI reads them. The format (JSON or tab-separated) is detected from the content, not the file name, and field names ignore case, spaces, `_` and `-` (e.g. `assembly_name` matches `ASSEMBLYNAME`).
-- `webin_cli_handler`: in directory mode, every file is checked by its content instead of matching `*.manifest` / `*.json`. Files that are not manifests (data files, reports) are skipped with a warning; a `.manifest` or `.json` file that is not a valid manifest fails the run (exit code 3), listing all such files.
+- `webin_cli_handler`: in directory mode, manifests are files whose name contains `manifest` or ends with `.json` (case-insensitive), instead of matching `*.manifest` / `*.json`. Webin-CLI output (`*.manifest.report`, `submit.json`) is skipped.
 - Require uv >= 0.12 (`[tool.uv] required-version`) to stop older uv versions rewriting the `uv.lock` revision.
 
 ## [1.5.8] - 2026-11-23

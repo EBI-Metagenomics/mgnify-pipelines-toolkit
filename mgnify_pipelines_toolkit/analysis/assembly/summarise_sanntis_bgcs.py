@@ -14,21 +14,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import argparse
 import logging
+from pathlib import Path
 
+import click
 import pandas as pd
 
 from mgnify_pipelines_toolkit.analysis.shared.gff.io import iter_gff_rows, parse_attr_str
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s: %(message)s")
+logger = logging.getLogger(__name__)
 
 SANNTIS_VERSION = "0.9.6"
-
-f"""
-Script parses SanntiS GFF output and adds descriptions of annotated MIBiGs classes.
-Descriptions were pre-parsed for version {SANNTIS_VERSION} and stored as a dictionary.
-"""
 
 DESCRIPTIONS = {
     "Polyketide": "Built from iterative condensation of acetate units derived from acetyl-CoA",
@@ -62,23 +58,35 @@ def describe_mibig_class(mibig_class: str) -> str:
     return "; ".join(descriptions)
 
 
-def parse_args():
-    description = (
-        "Sanntis output summary generator. "
-        "Script takes SanntiS GFF and counts pairs of (nearest_MiBIG, nearest_MiBIG_class)."
-        "It also adds pre-parsed descriptions of classes stored in that script as a dictionary. "
-        f"Descriptions were taken from SanntiS docs v{SANNTIS_VERSION}."
-    )
-    parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("-i", "--sanntis-gff", help="SanntiS GFF", required=True)
-    parser.add_argument("-o", "--output", help="SanntiS summary TSV output file.", required=True)
-    args = parser.parse_args()
-    return args.sanntis_gff, args.output
+def main(input_gff: Path, output_filename: Path) -> None:
+    """Write a TSV summary of SanntiS hits.
 
+    Log a warning and return if the GFF has no cluster or cluster-border rows.
 
-def main():
-    input_gff, output_filename = parse_args()
-    dict_list = [parse_attr_str(cols[8]) for _, cols in iter_gff_rows(input_gff)]
+    :param input_gff: Path to the SanntiS GFF, optionally compressed.
+    :param output_filename: Path to the summary TSV.
+    :raises ValueError: If a hit has a missing MIBiG attribute or an unknown class.
+    """
+    dict_list = []
+    for _, columns in iter_gff_rows(input_gff):
+        # Full SanntiS output includes CDS rows without MiBIG attributes.
+        if columns[2] not in ("CLUSTER", "CLUSTER_border"):
+            continue
+
+        attributes = parse_attr_str(columns[8])
+        feature_id = attributes.get("ID", "<unknown>")
+
+        # Pandas drops rows with missing group keys.
+        if not attributes.get("nearest_MiBIG_class", "").strip():
+            raise ValueError(f"Empty MIBiG class in SanntiS output for feature {feature_id}")
+        if not attributes.get("nearest_MiBIG", "").strip():
+            raise ValueError(f"Empty MIBiG accession in SanntiS output for feature {feature_id}")
+
+        dict_list.append(attributes)
+
+    if not dict_list:
+        logger.warning("No cluster or cluster-border rows found in SanntiS GFF: %s", input_gff)
+        return
 
     df = pd.DataFrame(dict_list)
     df = df.rename(
@@ -95,5 +103,21 @@ def main():
     df_merged.to_csv(output_filename, sep="\t", index=False)
 
 
+@click.command(
+    help="Summarise SanntiS hits by MIBiG accession and class.",
+    epilog=f"Class descriptions come from the SanntiS v{SANNTIS_VERSION} documentation.",
+    context_settings={"help_option_names": ["-h", "--help"]},
+)
+@click.option("-i", "--sanntis-gff", "input_gff", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True, help="SanntiS GFF.")
+@click.option("-o", "--output", "output_filename", type=click.Path(dir_okay=False, path_type=Path), required=True, help="Summary TSV output file.")
+def cli(input_gff: Path, output_filename: Path) -> None:
+    """Run the SanntiS summary command.
+
+    :param input_gff: Path to the SanntiS GFF.
+    :param output_filename: Path to the summary TSV.
+    """
+    main(input_gff, output_filename)
+
+
 if __name__ == "__main__":
-    main()
+    cli()

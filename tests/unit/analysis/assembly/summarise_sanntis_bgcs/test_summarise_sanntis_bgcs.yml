@@ -8,3 +8,23 @@
         - "nearest_mibig\tnearest_mibig_class\tdescription\tcount"
         - "BGC0000427\tNRP\tNonribosomal Peptide\t1"
         - "BGC0000470\tRiPP\tRibosomally synthesised and Post-translationally modified Peptide\t1"
+        - "BGC0001327\tNRP Polyketide\tNonribosomal Peptide; Built from iterative condensation of acetate units derived from acetyl-CoA\t2"
+        - "BGC0001439\tPolyketide Saccharide\tBuilt from iterative condensation of acetate units derived from acetyl-CoA; Carbohydrate-based natural products (e.g., aminoglycoside antibiotics)\t1"
+
+- name: summarise_sanntis_bgcs_empty_class
+  tags:
+    - summarise_sanntis_bgcs
+  command: summarise_sanntis_bgcs -i tests/fixtures/bgc/test_sanntis_empty_class.gff -o summary_sanntis.tsv
+  exit_code: 1
+  stderr:
+    contains:
+      - "ValueError: Empty MIBiG class in SanntiS output"
+
+- name: summarise_sanntis_bgcs_unknown_class
+  tags:
+    - summarise_sanntis_bgcs
+  command: summarise_sanntis_bgcs -i tests/fixtures/bgc/test_sanntis_unknown_class.gff -o summary_sanntis.tsv
+  exit_code: 1
+  stderr:
+    contains:
+      - "ValueError: No description for MIBiG class 'Foo' (in 'Polyketide Foo')"

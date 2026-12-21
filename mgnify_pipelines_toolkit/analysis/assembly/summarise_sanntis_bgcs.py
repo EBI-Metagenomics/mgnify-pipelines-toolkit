@@ -14,19 +14,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import argparse
-import fileinput
 import logging
+from pathlib import Path
+
+import click
 import pandas as pd
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s: %(message)s")
+from mgnify_pipelines_toolkit.analysis.shared.gff.io import iter_gff_rows, parse_attr_str
 
-SANNTIS_VERSION = "0.9.4.1"
+logger = logging.getLogger(__name__)
 
-f"""
-Script parses SanntiS GFF output and adds descriptions of annotated MIBiGs classes.
-Descriptions were pre-parsed for version {SANNTIS_VERSION} and stored as a dictionary.
-"""
+SANNTIS_VERSION = "0.9.6"
 
 DESCRIPTIONS = {
     "Polyketide": "Built from iterative condensation of acetate units derived from acetyl-CoA",
@@ -39,62 +37,87 @@ DESCRIPTIONS = {
 }
 
 
-def parse_args():
-    description = (
-        "Sanntis output summary generator. "
-        "Script takes SanntiS GFF and counts pairs of (nearest_MiBIG, nearest_MiBIG_class)."
-        "It also adds pre-parsed descriptions of classes stored in that script as a dictionary. "
-        f"Descriptions were taken from SanntiS docs v{SANNTIS_VERSION}."
-    )
-    parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("-i", "--sanntis-gff", help="SanntiS GFF", required=True)
-    parser.add_argument("-o", "--output", help="SanntiS summary TSV output file.", required=True)
-    args = parser.parse_args()
-    return args.sanntis_gff, args.output
+def describe_mibig_class(mibig_class: str) -> str:
+    """
+    Build a description for a MIBiG class reported by SanntiS.
+    Hybrid classes (e.g. "NRP Polyketide", "Polyketide Saccharide") are space-separated,
+    so each class is described separately and the descriptions are joined with "; ".
+
+    :raises ValueError: if the class is empty or any of its parts has no description in DESCRIPTIONS.
+    """
+    if pd.isna(mibig_class) or not str(mibig_class).strip():
+        raise ValueError("Empty MIBiG class in SanntiS output, cannot build a description")
+    descriptions = []
+    for single_class in str(mibig_class).split():
+        if single_class not in DESCRIPTIONS:
+            raise ValueError(
+                f"No description for MIBiG class '{single_class}' (in '{mibig_class}'). "
+                f"Known classes: {', '.join(DESCRIPTIONS)}. Add it to DESCRIPTIONS."
+            )
+        descriptions.append(DESCRIPTIONS[single_class])
+    return "; ".join(descriptions)
 
 
-def main():
-    input_gff, output_filename = parse_args()
+def main(input_gff: Path, output_filename: Path) -> None:
+    """Write a TSV summary of SanntiS hits.
+
+    Log a warning and return if the GFF has no cluster or cluster-border rows.
+
+    :param input_gff: Path to the SanntiS GFF, optionally compressed.
+    :param output_filename: Path to the summary TSV.
+    :raises ValueError: If a hit has a missing MIBiG attribute or an unknown class.
+    """
     dict_list = []
-    with fileinput.hook_compressed(input_gff, "r") as file_in:
-        # TODO: to be merged with the GFF toolkit
-        for line in file_in:
-            if line.startswith("#"):
-                continue
-            info = line.strip().split("\t")[8].split(";")
-            entry_dict = {}
-            # TODO: merge this with the GFF toolkit GFF reader
-            for pair in info:
-                key, value = pair.split("=", 1)  # Ensure split only occurs at the first '=' occurrence
-                entry_dict[key] = value
-            dict_list.append(entry_dict)
+    for _, columns in iter_gff_rows(input_gff):
+        # Full SanntiS output includes CDS rows without MiBIG attributes.
+        if columns[2] not in ("CLUSTER", "CLUSTER_border"):
+            continue
 
-        # Convert to DataFrame
-        df = pd.DataFrame(dict_list)
-        df = df.rename(
-            columns={
-                "nearest_MiBIG": "nearest_mibig",
-                "nearest_MiBIG_class": "nearest_mibig_class",
-            }
-        )
-        df_grouped = df.groupby(["nearest_mibig", "nearest_mibig_class"]).size().reset_index(name="count")
-        df_grouped = df_grouped.sort_values(by="count", ascending=False)
+        attributes = parse_attr_str(columns[8])
+        feature_id = attributes.get("ID", "<unknown>")
 
-        df_desc = pd.DataFrame(list(DESCRIPTIONS.items()), columns=["mibig_class", "description"])
-        df_desc = df_desc.set_index("mibig_class")
-        df_merged = df_grouped.merge(df_desc, left_on="nearest_mibig_class", right_index=True, how="left")
-        df_merged["description"] = df_merged.apply(
-            lambda row: (
-                row["nearest_mibig_class"].replace("NRP", df_desc.loc["NRP"]["description"])
-                if pd.isna(row["description"]) and "NRP" in row["nearest_mibig_class"]
-                else row["description"]
-            ),
-            axis=1,
-        )
-        df_merged = df_merged[["nearest_mibig", "nearest_mibig_class", "description", "count"]]
-        df_merged = df_merged.rename(columns={"Description": "description", "Count": "count"})
-        df_merged.to_csv(output_filename, sep="\t", index=False)
+        # Pandas drops rows with missing group keys.
+        if not attributes.get("nearest_MiBIG_class", "").strip():
+            raise ValueError(f"Empty MIBiG class in SanntiS output for feature {feature_id}")
+        if not attributes.get("nearest_MiBIG", "").strip():
+            raise ValueError(f"Empty MIBiG accession in SanntiS output for feature {feature_id}")
+
+        dict_list.append(attributes)
+
+    if not dict_list:
+        logger.warning("No cluster or cluster-border rows found in SanntiS GFF: %s", input_gff)
+        return
+
+    df = pd.DataFrame(dict_list)
+    df = df.rename(
+        columns={
+            "nearest_MiBIG": "nearest_mibig",
+            "nearest_MiBIG_class": "nearest_mibig_class",
+        }
+    )
+    df_grouped = df.groupby(["nearest_mibig", "nearest_mibig_class"]).size().reset_index(name="count")
+    df_grouped = df_grouped.sort_values(by="count", ascending=False)
+
+    df_grouped["description"] = df_grouped["nearest_mibig_class"].apply(describe_mibig_class)
+    df_merged = df_grouped[["nearest_mibig", "nearest_mibig_class", "description", "count"]]
+    df_merged.to_csv(output_filename, sep="\t", index=False)
+
+
+@click.command(
+    help="Summarise SanntiS hits by MIBiG accession and class.",
+    epilog=f"Class descriptions come from the SanntiS v{SANNTIS_VERSION} documentation.",
+    context_settings={"help_option_names": ["-h", "--help"]},
+)
+@click.option("-i", "--sanntis-gff", "input_gff", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True, help="SanntiS GFF.")
+@click.option("-o", "--output", "output_filename", type=click.Path(dir_okay=False, path_type=Path), required=True, help="Summary TSV output file.")
+def cli(input_gff: Path, output_filename: Path) -> None:
+    """Run the SanntiS summary command.
+
+    :param input_gff: Path to the SanntiS GFF.
+    :param output_filename: Path to the summary TSV.
+    """
+    main(input_gff, output_filename)
 
 
 if __name__ == "__main__":
-    main()
+    cli()

@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.10] - 2026-12-22
+
+### Fixed
+
+- Fix missing descriptions for hybrid MIBiG classes in SanntiS summaries. [#172](https://github.com/EBI-Metagenomics/mgnify-pipelines-toolkit/pull/172)
+
 ## [1.5.9] - 2026-12-16
 
 ### Added

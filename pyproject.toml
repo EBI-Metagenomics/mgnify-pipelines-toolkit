@@ -47,6 +47,7 @@ packages = ["mgnify_pipelines_toolkit",
     "mgnify_pipelines_toolkit.analysis.amplicon",
     "mgnify_pipelines_toolkit.analysis.assembly",
     "mgnify_pipelines_toolkit.analysis.genomes",
+    "mgnify_pipelines_toolkit.analysis.genomes.rna",
     "mgnify_pipelines_toolkit.analysis.rawreads",
 ]
 
